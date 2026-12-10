@@ -1,0 +1,73 @@
+# cipi.yml — how the Cipi server runs this app, versioned with the code.
+#
+# Cipi reads it from the live release. Nothing changes until you plan and
+# apply it on the server:
+#
+#   sudo cipi yml plan shop        # what would change, and what blocks
+#   sudo cipi yml apply shop       # all of it, or nothing
+#   sudo cipi yml auto shop on     # then: applied after every deploy
+#
+# Before the first deploy, replace shop.example.com and example.com with
+# your own names. See README.md, step 7.
+
+version: 1
+
+app:
+  php: "8.5"                       # a PHP that Bref ships a Lambda layer for
+
+workers:
+  queues:
+    - queue: default               # SendRuntimeReport runs here, on the server
+      processes: 1
+      tries: 3
+      timeout: 60                  # below the redis queue's retry_after (90 s)
+
+schedule: true                     # the demo:heartbeat closure, on the server's cron
+
+health:
+  url: "https://shop.example.com/up"   # checked after each deploy, and by `cutover` through CloudFront
+  expect: 200
+  rollback_on_unhealthy: true
+
+deploy:
+  branch: main
+  keep_releases: 5
+  node_build: "npm ci && npm run build"
+
+env:
+  required:                        # names only, never values: the plan blocks until they exist
+    - SESSION_DRIVER
+    - CACHE_STORE
+    - QUEUE_CONNECTION
+    - APP_MAINTENANCE_DRIVER
+    - APP_MAINTENANCE_STORE
+
+# ── AWS: SES and S3 for this app (sudo cipi aws) ──────────────────────────
+# Mail through Amazon SES as example.com (DKIM records to add: sudo cipi aws
+# mail shop), files on an S3 bucket of the app's own, avatars/ readable by
+# anyone. Removing a key detaches it; nothing is ever deleted from here.
+aws:
+  mail:
+    domain: example.com
+  storage:
+    public: [avatars/]
+
+# ── Lambda: the whole app behind CloudFront (sudo cipi serverless) ────────
+# The first apply stops at the certificate's DNS records; once ACM has
+# issued it, the next apply (or deploy) creates CloudFront. The cutover
+# stays a command: sudo cipi serverless cutover shop.
+serverless:
+  mode: primary
+  runtime: bref
+  web:
+    memory: 2048                   # MB; CPU grows with it (1769 MB = 1 vCPU)
+    timeout: 28                    # at most 28 s behind API Gateway
+    concurrency: 20                # also caps the connections to MariaDB
+  primary:
+    assets: [build, favicon.ico, robots.txt]   # served from S3 by CloudFront
+    routes_vps: [/exports/]                    # kept on the server
+
+# RDS, ElastiCache and SQS (aws.database, aws.cache, aws.queues) are not
+# available from cipi.yml yet: the plan refuses them. In this setup the
+# server keeps the state — MariaDB, Valkey, the queue — and Lambda reaches
+# it on the server's private address. See README.md, "RDS, SQS, ElastiCache".
