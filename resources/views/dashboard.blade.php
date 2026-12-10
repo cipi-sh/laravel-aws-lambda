@@ -5,9 +5,8 @@
     $ready = [
         'Sessions' => in_array($stores['Sessions'], ['database', 'redis', 'cookie'], true),
         'Cache' => in_array($stores['Cache'], ['database', 'redis'], true),
-        'Queue' => in_array($stores['Queue'], ['database', 'redis'], true),
+        'Queue' => in_array($stores['Queue'], ['database', 'redis', 'sqs'], true),
         'Files' => $stores['Files'] === 's3',
-        'Mail' => $stores['Mail'] === 'ses',
         'Database' => $stores['Database'] !== 'sqlite',
         'Maintenance' => str_starts_with((string) $stores['Maintenance'], 'cache'),
     ];
@@ -22,7 +21,7 @@
             <p class="mt-2 max-w-2xl text-stone-600">
                 One release, deployed by Cipi on an EC2 server and on Lambda. CloudFront sends the pages to Lambda,
                 <code class="rounded bg-stone-100 px-1">/exports/</code> to the server, static files to S3.
-                The server keeps MariaDB, Valkey, the queue worker and the scheduler.
+                The database, the cache and the jobs move to RDS, ElastiCache and SQS; the server keeps the queue worker and the scheduler.
             </p>
         </div>
         <div @class([
@@ -67,7 +66,7 @@
 
         <div class="rounded-xl bg-white p-5 ring-1 ring-stone-200">
             <h2 class="font-semibold">State both sides share</h2>
-            <p class="mt-1 text-sm text-stone-500">Unchanged by the cutover: none of it lives on the function.</p>
+            <p class="mt-1 text-sm text-stone-500">Unchanged by the cutover, or by moving it to AWS: none of it lives on the function.</p>
             <dl class="mt-4 space-y-3 text-sm">
                 <div>
                     <dt class="text-stone-500">Your visits (session in {{ $stores['Sessions'] }})</dt>
@@ -78,7 +77,7 @@
                     <dd class="text-2xl font-semibold">{{ is_numeric($hits) ? $hits : '—' }}</dd>
                 </div>
                 <div>
-                    <dt class="text-stone-500">Rows in the server's database, by who wrote them</dt>
+                    <dt class="text-stone-500">Rows in the database ({{ $backends['database']['service'] }}), by who wrote them</dt>
                     <dd class="font-mono">
                         server {{ $byRuntime['server'] ?? 0 }} · lambda {{ $byRuntime['lambda'] ?? 0 }}
                     </dd>
@@ -97,16 +96,37 @@
         </div>
 
         <div class="rounded-xl bg-white p-5 ring-1 ring-stone-200">
-            <h2 class="font-semibold">Ready for Lambda?</h2>
-            <p class="mt-1 text-sm text-stone-500">What <code>sudo cipi serverless doctor shop --mode=primary</code> checks, as this request sees it.</p>
-            <ul class="mt-4 space-y-1 text-sm">
-                @foreach ($stores as $name => $driver)
-                    <li class="flex justify-between gap-4">
-                        <span>{{ $ready[$name] ? '✓' : '✗' }} {{ $name }}</span>
-                        <span @class(['font-mono', 'text-emerald-700' => $ready[$name], 'text-rose-700' => ! $ready[$name]])>{{ $driver }}</span>
+            <h2 class="font-semibold">Where the state lives</h2>
+            <p class="mt-1 text-sm text-stone-500">
+                <code>aws.database</code>, <code>aws.cache</code> and <code>aws.queues</code> in cipi.yml move it to RDS, ElastiCache and SQS.
+                Lambda reaches either side.
+            </p>
+            <ul class="mt-4 space-y-2 text-sm">
+                @foreach ($backends as $name => $backend)
+                    <li class="flex items-start justify-between gap-3">
+                        <span class="text-stone-500">{{ ucfirst($name) }}</span>
+                        <span class="text-right">
+                            <span @class([
+                                'rounded px-1.5 py-0.5 text-xs font-medium',
+                                'bg-amber-100 text-amber-900' => $backend['on_aws'],
+                                'bg-sky-100 text-sky-900' => ! $backend['on_aws'],
+                            ])>{{ $backend['on_aws'] ? 'AWS' : 'server' }}</span>
+                            {{ $backend['service'] }}
+                            @if ($backend['detail'] && $name === 'queue' && $backend['on_aws'])
+                                <span class="block font-mono text-xs text-stone-500">{{ $backend['detail'] }}</span>
+                            @endif
+                        </span>
                     </li>
                 @endforeach
+                <li class="flex items-start justify-between gap-3">
+                    <span class="text-stone-500">Maintenance flag</span>
+                    <span @class(['font-mono', 'text-emerald-700' => $ready['Maintenance'], 'text-rose-700' => ! $ready['Maintenance']])>{{ $stores['Maintenance'] }}</span>
+                </li>
             </ul>
+            @php($notReady = collect($ready)->reject()->keys())
+            @if ($notReady->isNotEmpty())
+                <p class="mt-3 text-xs text-rose-700">Not ready for Lambda yet: {{ $notReady->implode(', ') }}. <code>sudo cipi serverless doctor shop --mode=primary</code></p>
+            @endif
         </div>
     </section>
 
@@ -147,7 +167,7 @@
         <div class="rounded-xl bg-white p-5 ring-1 ring-stone-200">
             <h2 class="font-semibold">Mail through SES, from the server's queue</h2>
             <p class="mt-1 text-sm text-stone-500">
-                The request queues a job; the server's worker sends it with the app's SES identity.
+                The request queues a job (on {{ $backends['queue']['service'] }}); the server's worker sends it with the app's SES identity.
                 While the AWS account is in the SES sandbox, only verified addresses receive mail.
             </p>
             <form class="mt-4 flex gap-3" method="post" action="{{ route('mail.store') }}">

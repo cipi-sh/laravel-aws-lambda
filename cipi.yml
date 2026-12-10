@@ -17,10 +17,10 @@ app:
 
 workers:
   queues:
-    - queue: default               # SendRuntimeReport runs here, on the server
-      processes: 1
+    - queue: default               # SendRuntimeReport runs here, on the server: queue:work sqs
+      processes: 1                 #   once aws.queues has the queue
       tries: 3
-      timeout: 60                  # below the redis queue's retry_after (90 s)
+      timeout: 60                  # well below SQS's visibility timeout (15 min)
 
 schedule: true                     # the demo:heartbeat closure, on the server's cron
 
@@ -36,21 +36,24 @@ deploy:
 
 env:
   required:                        # names only, never values: the plan blocks until they exist
-    - SESSION_DRIVER
-    - CACHE_STORE
-    - QUEUE_CONNECTION
-    - APP_MAINTENANCE_DRIVER
-    - APP_MAINTENANCE_STORE
+    - APP_MAINTENANCE_DRIVER       # cache: `artisan down` reaches the server and Lambda alike
+    - APP_MAINTENANCE_STORE        # redis: ElastiCache once aws.cache is on
+    - MAIL_FROM_ADDRESS
 
-# ── AWS: SES and S3 for this app (sudo cipi aws) ──────────────────────────
-# Mail through Amazon SES as example.com (DKIM records to add: sudo cipi aws
-# mail shop), files on an S3 bucket of the app's own, avatars/ readable by
-# anyone. Removing a key detaches it; nothing is ever deleted from here.
+# ── AWS: the app's services and its state (sudo cipi aws) ─────────────────
+# Removing a key turns it off (detached, never deleted: deleting is the
+# server's shell). Instances are shared by the apps of the server, as
+# MariaDB and Valkey are; RDS and ElastiCache are billed by the hour.
 aws:
   mail:
-    domain: example.com
+    domain: example.com            # SES; DKIM records: sudo cipi aws mail shop
   storage:
-    public: [avatars/]
+    public: [avatars/]             # S3, a bucket of the app's own
+  database: true                   # RDS (db.t4g.micro, shared): the database is copied with
+                                   #   the app in maintenance, by an apply you run yourself
+  cache:
+    sessions: true                 # ElastiCache for Valkey: cache and sessions (one sign-in again)
+  queues: [default]                # SQS: default-cipi-shop, with its dead-letter queue
 
 # ── Lambda: the whole app behind CloudFront (sudo cipi serverless) ────────
 # The first apply stops at the certificate's DNS records; once ACM has
@@ -67,7 +70,6 @@ serverless:
     assets: [build, favicon.ico, robots.txt]   # served from S3 by CloudFront
     routes_vps: [/exports/]                    # kept on the server
 
-# RDS, ElastiCache and SQS (aws.database, aws.cache, aws.queues) are not
-# available from cipi.yml yet: the plan refuses them. In this setup the
-# server keeps the state — MariaDB, Valkey, the queue — and Lambda reaches
-# it on the server's private address. See README.md, "RDS, SQS, ElastiCache".
+# The functions reach RDS and ElastiCache directly, in the server's VPC,
+# and SQS with the role Cipi gives them. The server keeps the queue worker
+# and the scheduler. See README.md, "Database, cache and queues on AWS".
