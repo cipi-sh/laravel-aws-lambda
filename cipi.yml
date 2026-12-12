@@ -1,0 +1,75 @@
+# cipi.yml — how the Cipi server runs this app, versioned with the code.
+#
+# Cipi reads it from the live release. Nothing changes until you plan and
+# apply it on the server:
+#
+#   sudo cipi yml plan shop        # what would change, and what blocks
+#   sudo cipi yml apply shop       # all of it, or nothing
+#   sudo cipi yml auto shop on     # then: applied after every deploy
+#
+# Before the first deploy, replace shop.example.com and example.com with
+# your own names. See README.md, step 7.
+
+version: 1
+
+app:
+  php: "8.5"                       # a PHP that Bref ships a Lambda layer for
+
+workers:
+  queues:
+    - queue: default               # SendRuntimeReport runs here, on the server: queue:work sqs
+      processes: 1                 #   once aws.queues has the queue
+      tries: 3
+      timeout: 60                  # well below SQS's visibility timeout (15 min)
+
+schedule: true                     # the demo:heartbeat closure, on the server's cron
+
+health:
+  url: "https://shop.example.com/up"   # checked after each deploy, and by `cutover` through CloudFront
+  expect: 200
+  rollback_on_unhealthy: true
+
+deploy:
+  branch: main
+  keep_releases: 5
+  node_build: "npm ci && npm run build"
+
+env:
+  required:                        # names only, never values: the plan blocks until they exist
+    - APP_MAINTENANCE_DRIVER       # cache: `artisan down` reaches the server and Lambda alike
+    - APP_MAINTENANCE_STORE        # redis: ElastiCache once aws.cache is on
+    - MAIL_FROM_ADDRESS
+
+# ── AWS: the app's services and its state (sudo cipi aws) ─────────────────
+# Removing a key turns it off (detached, never deleted: deleting is the
+# server's shell). Instances are shared by the apps of the server, as
+# MariaDB and Valkey are; RDS and ElastiCache are billed by the hour.
+aws:
+  mail:
+    domain: example.com            # SES; DKIM records: sudo cipi aws mail shop
+  storage:
+    public: [avatars/]             # S3, a bucket of the app's own
+  database: true                   # RDS (db.t4g.micro, shared): the database is copied with
+                                   #   the app in maintenance, by an apply you run yourself
+  cache:
+    sessions: true                 # ElastiCache for Valkey: cache and sessions (one sign-in again)
+  queues: [default]                # SQS: default-cipi-shop, with its dead-letter queue
+
+# ── Lambda: the whole app behind CloudFront (sudo cipi serverless) ────────
+# The first apply stops at the certificate's DNS records; once ACM has
+# issued it, the next apply (or deploy) creates CloudFront. The cutover
+# stays a command: sudo cipi serverless cutover shop.
+serverless:
+  mode: primary
+  runtime: bref
+  web:
+    memory: 2048                   # MB; CPU grows with it (1769 MB = 1 vCPU)
+    timeout: 28                    # at most 28 s behind API Gateway
+    concurrency: 20                # also caps the connections to MariaDB
+  primary:
+    assets: [build, favicon.ico, robots.txt]   # served from S3 by CloudFront
+    routes_vps: [/exports/]                    # kept on the server
+
+# The functions reach RDS and ElastiCache directly, in the server's VPC,
+# and SQS with the role Cipi gives them. The server keeps the queue worker
+# and the scheduler. See README.md, "Database, cache and queues on AWS".
